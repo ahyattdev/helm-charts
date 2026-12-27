@@ -47,13 +47,13 @@ spec:
               # so existing databases never get it. Fresh databases (no bsos table
               # yet) are left to the migration.
               psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
-              DO $$
+              DO $fix$
               BEGIN
                 IF to_regclass('bsos') IS NOT NULL AND to_regtype('post_bso') IS NULL THEN
                   CREATE TYPE post_bso AS (bso_id TEXT, sortindex INTEGER, payload TEXT, ttl BIGINT);
                 END IF;
               END
-              $$;
+              $fix$;
               SQL
           env:
             - name: _ORIG_STORAGE_DB_URL
