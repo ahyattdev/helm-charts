@@ -41,63 +41,26 @@ spec:
               set -e
               
               # Transform postgresql:// to postgres:// for psql compatibility
-              export DATABASE_URL=$(echo "$_ORIG_TOKEN_DB_URL" | sed 's/postgresql:/postgres:/')
-              
-              echo "Creating tokenserver tables if they don't exist..."
-              
-              # Create only the tables needed for seeding (syncstorage-rs creates the rest)
-              psql "$DATABASE_URL" -c "
-                CREATE TABLE IF NOT EXISTS services (
-                    id SERIAL PRIMARY KEY,
-                    service VARCHAR(30) UNIQUE,
-                    pattern VARCHAR(128)
-                );
-                
-                CREATE TABLE IF NOT EXISTS nodes (
-                    id BIGSERIAL PRIMARY KEY,
-                    service INTEGER NOT NULL,
-                    node VARCHAR(64) NOT NULL,
-                    available INTEGER NOT NULL,
-                    current_load INTEGER NOT NULL,
-                    capacity INTEGER NOT NULL,
-                    downed INTEGER NOT NULL,
-                    backoff INTEGER NOT NULL,
-                    UNIQUE (service, node)
-                );
-              "
-              
-              echo "Seeding tokenserver database with service and node..."
-              
-              # Seed the services table
-              psql "$DATABASE_URL" -c "
-                INSERT INTO services (service, pattern) 
-                VALUES ('sync-1.5', '{node}/1.5/{uid}')
-                ON CONFLICT (service) DO NOTHING;
-              "
-              
-              # Seed the nodes table with this sync server
-              psql "$DATABASE_URL" -c "
-                INSERT INTO nodes (service, node, available, current_load, capacity, downed, backoff)
-                SELECT 
-                  (SELECT id FROM services WHERE service = 'sync-1.5'),
-                  '{{ .Values.externalUrl }}',
-                  100,
-                  0,
-                  100,
-                  0,
-                  0
-                WHERE NOT EXISTS (
-                  SELECT 1 FROM nodes WHERE node = '{{ .Values.externalUrl }}'
-                );
-              "
-              
-              echo "Database seeding complete."
+              export DATABASE_URL=$(echo "$_ORIG_STORAGE_DB_URL" | sed 's/postgresql:/postgres:/')
+
+              # Upstream added this type by editing an already applied migration,
+              # so existing databases never get it. Fresh databases (no bsos table
+              # yet) are left to the migration.
+              psql "$DATABASE_URL" -v ON_ERROR_STOP=1 <<'SQL'
+              DO $$
+              BEGIN
+                IF to_regclass('bsos') IS NOT NULL AND to_regtype('post_bso') IS NULL THEN
+                  CREATE TYPE post_bso AS (bso_id TEXT, sortindex INTEGER, payload TEXT, ttl BIGINT);
+                END IF;
+              END
+              $$;
+              SQL
           env:
-            - name: _ORIG_TOKEN_DB_URL
+            - name: _ORIG_STORAGE_DB_URL
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.tokenDatabaseUriSecretRef.name }}
-                  key: {{ .Values.tokenDatabaseUriSecretRef.key }}
+                  name: {{ .Values.storageDatabaseUriSecretRef.name }}
+                  key: {{ .Values.storageDatabaseUriSecretRef.key }}
       containers:
         - name: {{ .Chart.Name }}
           {{- with .Values.securityContext }}
@@ -156,6 +119,9 @@ spec:
                   key: {{ .Values.tokenDatabaseUriSecretRef.key }}
             - name: SYNC_TOKENSERVER__RUN_MIGRATIONS
               value: "true"
+            # Registers this server as the storage node, if not already present
+            - name: SYNC_TOKENSERVER__INIT_NODE_URL
+              value: {{ .Values.externalUrl | quote }}
             - name: RUST_LOG
               value: "info"
           {{- with .Values.livenessProbe }}
